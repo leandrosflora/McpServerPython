@@ -14,6 +14,17 @@ def _digits(s: str) -> str:
     return "".join([c for c in (s or "") if c.isdigit()])
 
 
+def _first_present(data: Dict[str, Any], *keys: str, default: Any = None) -> Any:
+    for key in keys:
+        if key in data and data[key] is not None:
+            return data[key]
+    return default
+
+
+def _bool_from_response(data: Dict[str, Any], *keys: str, default: bool = False) -> bool:
+    return bool(_first_present(data, *keys, default=default))
+
+
 def _bind_channel(sess: Dict[str, Any], channel: str):
     if "channel" not in sess:
         sess["channel"] = channel
@@ -38,7 +49,7 @@ class LookupCustomerByPhoneOut(BaseModel):
     cpfRequired: bool = False
 
 
-@register_tool(name="lookup_customer_by_phone", description = "Busca Cliente pelo telefone",input_model=LookupCustomerByPhoneIn, output_model=LookupCustomerByPhoneOut)
+@register_tool(name="lookup_customer_by_phone", description="Busca Cliente pelo telefone", input_model=LookupCustomerByPhoneIn, output_model=LookupCustomerByPhoneOut)
 def lookup_customer_by_phone(inp: LookupCustomerByPhoneIn, ctx: RequestContext) -> Dict[str, Any]:
     phone = inp.phone.strip()
     if not phone:
@@ -62,8 +73,8 @@ def lookup_customer_by_phone(inp: LookupCustomerByPhoneIn, ctx: RequestContext) 
             r.raise_for_status()
             data = r.json() or {}
 
-        customer_ref = data.get("customerRef") or data.get("CustomerRef") or data.get("id") or data.get("Id")
-        cpf_required = bool(data.get("cpfRequired") or data.get("CpfRequired") or data.get("requiresCpf") or data.get("RequiresCpf") or True)
+        customer_ref = _first_present(data, "customerRef", "CustomerRef", "id", "Id")
+        cpf_required = _bool_from_response(data, "cpfRequired", "CpfRequired", "requiresCpf", "RequiresCpf", default=True)
 
         # Em muitos casos, o endpoint de lookup não pode devolver customerRef completo sem validar CPF.
         if customer_ref:
@@ -74,7 +85,7 @@ def lookup_customer_by_phone(inp: LookupCustomerByPhoneIn, ctx: RequestContext) 
         # Se API já devolveu que não precisa CPF, marca identity_resolved.
         if not cpf_required and customer_ref:
             sess["identity_resolved"] = True
-            sess["cpfToken"] = data.get("cpfToken") or data.get("CpfToken")  # pode vir pronto
+            sess["cpfToken"] = _first_present(data, "cpfToken", "CpfToken")  # pode vir pronto
 
         return {"found": True, "customerRef": customer_ref, "cpfRequired": cpf_required}
 
@@ -124,12 +135,12 @@ def resolve_identity_by_cpf(inp: ResolveIdentityByCpfIn, ctx: RequestContext) ->
             r.raise_for_status()
             data = r.json() or {}
 
-        resolved = bool(data.get("resolved") or data.get("Resolved") or data.get("ok") or data.get("Ok") or True)
+        resolved = _bool_from_response(data, "resolved", "Resolved", "ok", "Ok", default=True)
         if not resolved:
             return {"resolved": False}
 
-        customer_ref = data.get("customerRef") or data.get("CustomerRef")
-        cpf_token = data.get("cpfToken") or data.get("CpfToken") or data.get("token") or data.get("Token")
+        customer_ref = _first_present(data, "customerRef", "CustomerRef")
+        cpf_token = _first_present(data, "cpfToken", "CpfToken", "token", "Token")
 
         if customer_ref:
             _bind_customer(sess, customer_ref)

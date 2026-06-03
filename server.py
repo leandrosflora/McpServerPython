@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import time
 from typing import Any, Dict, Optional
@@ -14,7 +14,6 @@ from mcp.policies.auth import authenticate
 from mcp.policies.idempotency import IdempotencyStore
 from mcp.registry import TOOLS
 from mcp.runtime import RequestContext, Runtime, Services
-from fastapi import APIRouter 
 
 # registra tools
 from mcp import tools  # noqa: F401
@@ -27,16 +26,24 @@ app = FastAPI(title="Consignado MCP Local (Harnessed)")
 # In-memory stores (DEV)
 # Em produção: Redis/Dynamo
 # =========================
-SESSION: Dict[str, Dict[str, Any]] = {}       # correlationId -> state
+SESSION: Dict[str, Dict[str, Any]] = {}  # correlationId -> state
 IDEMPOTENCY = IdempotencyStore()
+
+# =========================
+# Service defaults
+# =========================
+CLIENTES_DEFAULT_URL = "https://localhost:7287"
+ELEG_DEFAULT_URL = "https://localhost:7184"
+SIM_DEFAULT_URL = "https://localhost:7173"
+FORM_DEFAULT_URL = "https://localhost:7131"
 
 # =========================
 # Service clients (Token + config)
 # =========================
-clientes_auth = TokenClient(load_service_config("CLIENTES", "https://localhost:7287"))
-eleg_auth = TokenClient(load_service_config("ELEG", "https://localhost:7184"))
-sim_auth = TokenClient(load_service_config("SIM", "https://localhost:7173"))
-form_auth = TokenClient(load_service_config("FORM", "https://localhost:7131"))
+clientes_auth = TokenClient(load_service_config("CLIENTES", CLIENTES_DEFAULT_URL))
+eleg_auth = TokenClient(load_service_config("ELEG", ELEG_DEFAULT_URL))
+sim_auth = TokenClient(load_service_config("SIM", SIM_DEFAULT_URL))
+form_auth = TokenClient(load_service_config("FORM", FORM_DEFAULT_URL))
 
 runtime = Runtime(
     session=SESSION,
@@ -57,11 +64,23 @@ def _tool_error_from_exception(e: Exception) -> ToolError:
     if isinstance(e, ValidationError):
         return ToolError(code="VALIDATION_ERROR", message="Input inválido para a tool", retriable=False, details={"errors": e.errors()})
     return ToolError(code="INTERNAL_ERROR", message=str(e), retriable=True, details={})
- 
+
+
+def _error_response(call: MCPCall, tool: str, started: float, error: ToolError) -> Dict[str, Any]:
+    resp = ToolResponse.err_response(
+        correlation_id=call.context.correlationId,
+        tool=tool,
+        started_at=started,
+        error=error,
+    )
+    log_event("tool.response", resp.model_dump())
+    return resp.model_dump()
+
 
 @app.get("/healthz")
 def healthz():
-    return {"ok": True}
+    return {"ok": True, "tools": len(TOOLS), "sessions": len(SESSION)}
+
 
 @app.get("/tools")
 def list_tools():
@@ -76,27 +95,38 @@ def list_tools():
             }
             for spec in TOOLS.values()
         ],
-    } 
+    }
+
 
 @app.post("/call")
 def call_tool(call: MCPCall, authorization: Optional[str] = Header(default=None)):
     started = time.time()
-
-    principal = authenticate(authorization)
     tool = call.tool
 
-    log_event("tool.request", {"tool": tool, "context": call.context.model_dump(), "input": call.input, "principal": principal.subject})
+    try:
+        principal = authenticate(authorization)
+    except Exception as e:
+        err = _tool_error_from_exception(e)
+        return _error_response(call, tool, started, err)
+
+    log_event(
+        "tool.request",
+        {
+            "tool": tool,
+            "context": call.context.model_dump(),
+            "input": call.input,
+            "principal": principal.subject,
+        },
+    )
 
     spec = TOOLS.get(tool)
     if not spec:
-        resp = ToolResponse.err_response(
-            correlation_id=call.context.correlationId,
-            tool=tool,
-            started_at=started,
-            error=ToolError(code="UNKNOWN_TOOL", message=f"Tool não registrada: {tool}", retriable=False, details={}),
+        return _error_response(
+            call,
+            tool,
+            started,
+            ToolError(code="UNKNOWN_TOOL", message=f"Tool não registrada: {tool}", retriable=False, details={}),
         )
-        log_event("tool.response", resp.model_dump())
-        return resp.model_dump()
 
     try:
         validated_inp = spec.input_model.model_validate(call.input or {})
@@ -118,11 +148,12 @@ def call_tool(call: MCPCall, authorization: Optional[str] = Header(default=None)
 
     except Exception as e:
         err = _tool_error_from_exception(e)
-        resp = ToolResponse.err_response(
-            correlation_id=call.context.correlationId,
-            tool=tool,
-            started_at=started,
-            error=err,
+        log_event(
+            "tool.error",
+            {
+                "tool": tool,
+                "correlationId": call.context.correlationId,
+                "error": err.model_dump(),
+            },
         )
-        log_event("tool.response", resp.model_dump())
-        return resp.model_dump()
+        return _error_response(call, tool, started, err)
