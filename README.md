@@ -23,6 +23,20 @@ O caso implementado é uma jornada de consignado com etapas como:
 
 ---
 
+## Alterações da branch `feature/melhorias`
+
+Esta branch mantém a natureza local/dev da POC, mas melhora alguns pontos de qualidade:
+
+- `server.py` passou a centralizar a montagem de respostas de erro.
+- `server.py` registra erro de tool em log estruturado via `log_event("tool.error", ...)`.
+- `GET /healthz` agora retorna também contagem de tools registradas e sessões em memória.
+- A autenticação é tratada antes da execução da tool, retornando erro padronizado.
+- `IdempotencyStore` passou a usar cópia defensiva em `get` e `put`.
+- `customers.py` passou a respeitar valores booleanos explícitos vindos da API, inclusive `false`.
+- `eligibility.py` passou a respeitar `eligible=false` explicitamente retornado pela API.
+
+---
+
 ## Arquitetura geral
 
 ```text
@@ -108,7 +122,7 @@ Principais tecnologias usadas:
 | `mcp/runtime.py` | Define sessão, services, idempotência e contexto de execução. |
 | `mcp/http_clients.py` | Implementa client HTTP com cache simples de token. |
 | `mcp/policies/auth.py` | Implementa autenticação simplificada para ambiente local. |
-| `mcp/policies/idempotency.py` | Implementa store de idempotência em memória. |
+| `mcp/policies/idempotency.py` | Implementa store de idempotência em memória com cópia defensiva. |
 | `mcp/tools/*` | Implementa as tools de negócio. |
 
 ---
@@ -117,15 +131,25 @@ Principais tecnologias usadas:
 
 ### `GET /healthz`
 
-Health check simples.
+Health check simples com informações úteis para debug local.
 
 Resposta esperada:
 
 ```json
 {
-  "ok": true
+  "ok": true,
+  "tools": 7,
+  "sessions": 0
 }
 ```
+
+Campos:
+
+| Campo | Descrição |
+|---|---|
+| `ok` | Indica que o serviço respondeu. |
+| `tools` | Quantidade de tools registradas no runtime. |
+| `sessions` | Quantidade de sessões em memória no processo atual. |
 
 ---
 
@@ -219,6 +243,8 @@ Output:
 }
 ```
 
+Observação: a branch `feature/melhorias` corrige o parsing de `cpfRequired` para respeitar `false` explícito retornado pela API.
+
 ---
 
 ### `resolve_identity_by_cpf`
@@ -243,6 +269,8 @@ Output:
   "cpfToken": "token-cpf"
 }
 ```
+
+Observação: a branch `feature/melhorias` corrige o parsing de `resolved` para respeitar `false` explícito retornado pela API.
 
 ---
 
@@ -281,7 +309,7 @@ Input:
 }
 ```
 
-Output:
+Output elegível:
 
 ```json
 {
@@ -291,7 +319,17 @@ Output:
 }
 ```
 
-Observação: para o canal `whatsapp`, o fluxo exige identidade previamente resolvida.
+Output não elegível:
+
+```json
+{
+  "eligible": false,
+  "eligibilityId": null,
+  "reasonCode": "NOT_ELIGIBLE"
+}
+```
+
+Observação: para o canal `whatsapp`, o fluxo exige identidade previamente resolvida. A branch `feature/melhorias` corrige o parsing para respeitar `eligible=false` explicitamente retornado pela API.
 
 ---
 
@@ -346,7 +384,7 @@ Output:
 }
 ```
 
-A tool usa idempotência em memória para evitar duplicidade no mesmo runtime.
+A tool usa idempotência em memória para evitar duplicidade no mesmo runtime. Na branch `feature/melhorias`, o store faz cópia defensiva na gravação e leitura.
 
 ---
 
@@ -546,6 +584,8 @@ Códigos comuns:
 | `UNKNOWN_TOOL` | Tool solicitada não foi registrada. |
 | `VALIDATION_ERROR` | Validação Pydantic falhou. |
 | `INTERNAL_ERROR` | Erro não tratado. |
+
+Na branch `feature/melhorias`, falhas de autenticação e erros de execução das tools também passam pelo envelope padronizado de erro.
 
 ---
 
