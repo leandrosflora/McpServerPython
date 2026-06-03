@@ -10,6 +10,13 @@ from ..registry import register_tool
 from ..runtime import RequestContext
 
 
+def _first_present(data: Dict[str, Any], *keys: str, default: Any = None) -> Any:
+    for key in keys:
+        if key in data and data[key] is not None:
+            return data[key]
+    return default
+
+
 def _bind_customer(sess: Dict[str, Any], customer_ref: str):
     if "customerRef" not in sess:
         sess["customerRef"] = customer_ref
@@ -34,7 +41,7 @@ class CheckEligibilityOut(BaseModel):
     reasonCode: Optional[str] = None
 
 
-@register_tool(name="check_eligibility", description = "Verifica Elegibilidade Cliente", input_model=CheckEligibilityIn, output_model=CheckEligibilityOut)
+@register_tool(name="check_eligibility", description="Verifica Elegibilidade Cliente", input_model=CheckEligibilityIn, output_model=CheckEligibilityOut)
 def check_eligibility(inp: CheckEligibilityIn, ctx: RequestContext) -> Dict[str, Any]:
     customer_ref = inp.customerRef.strip()
     channel = inp.channel.strip()
@@ -67,9 +74,9 @@ def check_eligibility(inp: CheckEligibilityIn, ctx: RequestContext) -> Dict[str,
             r.raise_for_status()
             data = r.json() or {}
 
-        eligible = bool(data.get("eligible") if "eligible" in data else data.get("Eligible", True))
-        eligibility_id = data.get("eligibilityId") or data.get("EligibilityId")
-        reason = data.get("reasonCode") or data.get("ReasonCode")
+        eligible = bool(_first_present(data, "eligible", "Eligible", default=True))
+        eligibility_id = _first_present(data, "eligibilityId", "EligibilityId")
+        reason = _first_present(data, "reasonCode", "ReasonCode")
 
         if eligibility_id:
             sess["eligibilityId"] = eligibility_id
